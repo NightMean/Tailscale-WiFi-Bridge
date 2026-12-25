@@ -1,4 +1,4 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = "Menu")]
 param (
     [ValidateLength(1, 32)]
     [string]$SSID = "WiFi_Hotspot",
@@ -7,6 +7,13 @@ param (
     [string]$Password = "12345678",
 
     [bool]$AllowAccessToThisPC = $true,
+
+    # Start or stop without the menu.
+    [Parameter(Mandatory, ParameterSetName = "Start")]
+    [switch]$Start,
+
+    [Parameter(Mandatory, ParameterSetName = "Stop")]
+    [switch]$Stop,
 
     # Internal: encrypted settings passed when the script relaunches itself.
     [string]$RelaunchSettings
@@ -78,10 +85,16 @@ function ConvertFrom-RelaunchSettings {
     return [Text.Encoding]::UTF8.GetString($Bytes) | ConvertFrom-Json
 }
 
+$Action =
+    if ($Start) { "Start" }
+    elseif ($Stop) { "Stop" }
+    else { "Menu" }
+
 if ($RelaunchSettings) {
     $Settings =
         ConvertFrom-RelaunchSettings -Value $RelaunchSettings
 
+    $Action = $Settings.Action
     $SSID = $Settings.SSID
     $Password = $Settings.Password
     $AllowAccessToThisPC = $Settings.AllowAccessToThisPC
@@ -123,6 +136,7 @@ if (
 
     $EncryptedSettings =
         ConvertTo-RelaunchSettings -Settings @{
+            Action              = $Action
             SSID                = $SSID
             Password            = $Password
             AllowAccessToThisPC = $AllowAccessToThisPC
@@ -138,18 +152,35 @@ if (
         Write-Host "Switching to Windows PowerShell 5.1 for WinRT compatibility..." -ForegroundColor Yellow
     }
 
+    $StartProcessArguments = @{
+        FilePath         = $WindowsPowerShell
+        Verb             = "RunAs"
+        ArgumentList     = $Arguments
+        WorkingDirectory = Split-Path -Parent $PSCommandPath
+    }
+
+    if ($Action -ne "Menu") {
+        $StartProcessArguments.Wait = $true
+        $StartProcessArguments.PassThru = $true
+    }
+
     try {
-        Start-Process `
-            -FilePath $WindowsPowerShell `
-            -Verb RunAs `
-            -ArgumentList $Arguments `
-            -WorkingDirectory (Split-Path -Parent $PSCommandPath)
+        $Process =
+            Start-Process @StartProcessArguments
     }
     catch {
         throw "Elevation was cancelled or failed: $($_.Exception.Message)"
     }
 
-    exit
+    if ($Action -eq "Menu") {
+        exit
+    }
+
+    if ($Process.ExitCode -ne 0) {
+        Write-Host "$Action failed with exit code $($Process.ExitCode). Run the command from an elevated Windows PowerShell prompt to see the error." -ForegroundColor Red
+    }
+
+    exit $Process.ExitCode
 }
 
 
@@ -1316,6 +1347,16 @@ Set-Alias -Name Show-TailscaleHotspotStatus -Value Show-TailscaleWiFiBridgeStatu
 
 if (-not (Test-PrintableAscii -Value $Password)) {
     throw "The hotspot password must contain only printable ASCII characters."
+}
+
+if ($Action -eq "Start") {
+    Start-TailscaleWiFiBridge
+    exit 0
+}
+
+if ($Action -eq "Stop") {
+    Stop-TailscaleWiFiBridge
+    exit 0
 }
 
 Clear-Host

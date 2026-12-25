@@ -104,6 +104,20 @@ To isolate the host PC (prevent clients from accessing services running directly
 .\Tailscale-WiFi-Bridge.ps1 -SSID "GuestTailnet" -Password "GuestPass123" -AllowAccessToThisPC $false
 ```
 
+### 3. Start or Stop Without the Menu
+
+Run them from an elevated prompt to avoid the UAC dialog. The exit code is `0` on success.
+
+```powershell
+.\Tailscale-WiFi-Bridge.ps1 -Start -SSID "MyPrivateBridge" -Password "SecretPassphrase123"
+```
+
+```powershell
+.\Tailscale-WiFi-Bridge.ps1 -Stop
+```
+
+`powershell -File` cannot pass `$false` to a script. To turn off host access from another program, use `powershell -Command "& '.\Tailscale-WiFi-Bridge.ps1' -Start -AllowAccessToThisPC 0"`.
+
 ---
 
 ## Interactive Console Menu
@@ -157,6 +171,8 @@ Select an option (1-4):
 | `-SSID` | String (1-32 chars) | `WiFi_Hotspot` | The Wi-Fi network name broadcast by the host PC. |
 | `-Password` | String (8-63 chars) | `12345678` | WPA2-Personal passphrase for client authentication. |
 | `-AllowAccessToThisPC` | Boolean | `$true` | When `$true`, creates an inbound firewall rule permitting hotspot clients to access services on the host PC. |
+| `-Start` | Switch | Off | Starts the bridge without the menu. |
+| `-Stop` | Switch | Off | Stops the bridge and restores the configuration without the menu. |
 
 When the script elevates itself, it encrypts these values with Windows DPAPI (machine scope) and passes them to the elevated process. The Wi-Fi password does not appear in plain text on the command line.
 
