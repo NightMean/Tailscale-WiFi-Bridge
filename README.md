@@ -59,7 +59,7 @@ graph TD
 
 - **Automated WinRT Tethering:** Manages the native Windows Mobile Hotspot service programmatically via the `Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager` WinRT API.
 - **Kernel-Level NAT Routing:** Sets up Windows WinNAT (`New-NetNat`) and toggles IPv4 forwarding across connected network interfaces.
-- **Safe Self-Elevation & Dual-Engine PowerShell Bridge:** WinRT tethering projections in .NET are historically unstable or non-functional under PowerShell 7+ Core. This script detects when it is launched under PS7 or without elevation, securely passes credentials via memory/environment variables, and relaunches under elevated **Windows PowerShell 5.1**.
+- **Safe Self-Elevation & Dual-Engine PowerShell Bridge:** WinRT tethering projections in .NET are historically unstable or non-functional under PowerShell 7+ Core. This script detects when it is launched under PS7 or without elevation, passes your settings to the new process in encrypted form, and relaunches under elevated **Windows PowerShell 5.1**.
 - **Conflict Detection:** Scans existing WinNAT configurations (such as WSL2, Docker Desktop, or Hyper-V Default Switch) and refuses to overwrite foreign NATs to prevent system networking disruption.
 - **Stateful Teardown & Restoration:** Persists pre-existing interface forwarding flags to `%ProgramData%\TailscaleWiFiBridge\state.json`. When stopped, it restores the original interface forwarding states, removes the dynamic WinNAT prefix, deletes firewall rules, and cleanly stops tethering.
 - **Host PC Access Firewall Control:** Automatically manages inbound firewall rules so connected devices can communicate with local development servers or fileshares hosted on the host laptop.
@@ -157,11 +157,7 @@ Select an option (1-4):
 | `-Password` | String (8-63 chars) | `12345678` | WPA2-Personal passphrase for client authentication. |
 | `-AllowAccessToThisPC` | Boolean | `$true` | When `$true`, creates an inbound firewall rule permitting hotspot clients to access services on the host PC. |
 
-### Environment Variable Overrides
-When self-elevating, the script securely passes configuration across process boundaries using session-scoped environment variables:
-- `TAILSCALE_BRIDGE_SSID` (or legacy `TAILSCALE_HOTSPOT_SSID`)
-- `TAILSCALE_BRIDGE_PASSWORD` (or legacy `TAILSCALE_HOTSPOT_PASSWORD`)
-- `TAILSCALE_BRIDGE_ALLOW_LOCAL` (`"1"` or `"0"`)
+When the script elevates itself, it encrypts these values with Windows DPAPI (machine scope) and passes them to the elevated process. The Wi-Fi password does not appear in plain text on the command line.
 
 ---
 

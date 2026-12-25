@@ -8,8 +8,8 @@ param (
 
     [bool]$AllowAccessToThisPC = $true,
 
-    # Internal flag used only when the script relaunches itself.
-    [switch]$ElevatedRelaunch
+    # Internal: encrypted settings passed when the script relaunches itself.
+    [string]$RelaunchSettings
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,27 +33,58 @@ function Test-IsAdministrator {
     )
 }
 
-if ($ElevatedRelaunch) {
-    if ($null -ne $env:TAILSCALE_BRIDGE_SSID) {
-        $SSID = $env:TAILSCALE_BRIDGE_SSID
-    }
-    elseif ($null -ne $env:TAILSCALE_HOTSPOT_SSID) {
-        $SSID = $env:TAILSCALE_HOTSPOT_SSID
-    }
+# Windows starts elevated processes with a fresh environment, so settings must
+# travel on the command line. They are encrypted to keep the Wi-Fi password out
+# of process listings and audit logs. Machine scope is required because UAC may
+# elevate to a different user account.
+function ConvertTo-RelaunchSettings {
+    param (
+        [Parameter(Mandatory)]
+        [hashtable]$Settings
+    )
 
-    if ($null -ne $env:TAILSCALE_BRIDGE_PASSWORD) {
-        $Password = $env:TAILSCALE_BRIDGE_PASSWORD
-    }
-    elseif ($null -ne $env:TAILSCALE_HOTSPOT_PASSWORD) {
-        $Password = $env:TAILSCALE_HOTSPOT_PASSWORD
-    }
+    Add-Type -AssemblyName System.Security
 
-    if ($null -ne $env:TAILSCALE_BRIDGE_ALLOW_LOCAL) {
-        $AllowAccessToThisPC = ($env:TAILSCALE_BRIDGE_ALLOW_LOCAL -eq "1")
-    }
-    elseif ($null -ne $env:TAILSCALE_HOTSPOT_ALLOW_LOCAL) {
-        $AllowAccessToThisPC = ($env:TAILSCALE_HOTSPOT_ALLOW_LOCAL -eq "1")
-    }
+    $Bytes =
+        [Text.Encoding]::UTF8.GetBytes(
+            ($Settings | ConvertTo-Json -Compress)
+        )
+
+    return [Convert]::ToBase64String(
+        [Security.Cryptography.ProtectedData]::Protect(
+            $Bytes,
+            $null,
+            [Security.Cryptography.DataProtectionScope]::LocalMachine
+        )
+    )
+}
+
+
+function ConvertFrom-RelaunchSettings {
+    param (
+        [Parameter(Mandatory)]
+        [string]$Value
+    )
+
+    Add-Type -AssemblyName System.Security
+
+    $Bytes =
+        [Security.Cryptography.ProtectedData]::Unprotect(
+            [Convert]::FromBase64String($Value),
+            $null,
+            [Security.Cryptography.DataProtectionScope]::LocalMachine
+        )
+
+    return [Text.Encoding]::UTF8.GetString($Bytes) | ConvertFrom-Json
+}
+
+if ($RelaunchSettings) {
+    $Settings =
+        ConvertFrom-RelaunchSettings -Value $RelaunchSettings
+
+    $SSID = $Settings.SSID
+    $Password = $Settings.Password
+    $AllowAccessToThisPC = $Settings.AllowAccessToThisPC
 }
 
 $RunningWindowsPowerShell =
@@ -66,6 +97,10 @@ if (
     -not $RunningWindowsPowerShell -or
     -not $RunningAsAdministrator
 ) {
+    if ($RelaunchSettings) {
+        throw "The script failed to relaunch under elevated Windows PowerShell 5.1."
+    }
+
     if ([string]::IsNullOrWhiteSpace($PSCommandPath)) {
         throw "The script cannot self-elevate because its file path is unavailable."
     }
@@ -86,20 +121,15 @@ if (
         throw "Windows PowerShell 5.1 was not found at: $WindowsPowerShell"
     }
 
-    # Pass configurable values through inherited environment variables rather
-    # than exposing the Wi-Fi password on the process command line.
-    $env:TAILSCALE_BRIDGE_SSID = $SSID
-    $env:TAILSCALE_BRIDGE_PASSWORD = $Password
-
-    if ($AllowAccessToThisPC) {
-        $env:TAILSCALE_BRIDGE_ALLOW_LOCAL = "1"
-    }
-    else {
-        $env:TAILSCALE_BRIDGE_ALLOW_LOCAL = "0"
-    }
+    $EncryptedSettings =
+        ConvertTo-RelaunchSettings -Settings @{
+            SSID                = $SSID
+            Password            = $Password
+            AllowAccessToThisPC = $AllowAccessToThisPC
+        }
 
     $Arguments =
-        "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -ElevatedRelaunch"
+        "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -RelaunchSettings $EncryptedSettings"
 
     Write-Host ""
     Write-Host "Requesting Administrator privileges..." -ForegroundColor Yellow
@@ -1300,14 +1330,6 @@ Set-Alias -Name Show-TailscaleHotspotStatus -Value Show-TailscaleWiFiBridgeStatu
 # ============================================================================
 # Entry point
 # ============================================================================
-
-if (-not (Test-IsAdministrator)) {
-    throw "Administrator elevation failed."
-}
-
-if ($PSVersionTable.PSEdition -ne "Desktop") {
-    throw "The script failed to relaunch under Windows PowerShell 5.1."
-}
 
 if (-not (Test-PrintableAscii -Value $Password)) {
     throw "The hotspot password must contain only printable ASCII characters."
