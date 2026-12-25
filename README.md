@@ -90,6 +90,9 @@ By default, the script creates:
 - **Password:** `12345678`
 - **Host Access:** Enabled (clients can access services running on this PC)
 
+> [!WARNING]
+> The default password is public. Anyone in Wi-Fi range who knows it can reach your Tailnet and your LAN. Set your own password with `-Password`.
+
 ### 2. Custom Wi-Fi Credentials via CLI
 
 You can specify a custom SSID and secure passphrase directly:
@@ -98,11 +101,13 @@ You can specify a custom SSID and secure passphrase directly:
 .\Tailscale-WiFi-Bridge.ps1 -SSID "MyPrivateBridge" -Password "SecretPassphrase123"
 ```
 
-To isolate the host PC (prevent clients from accessing services running directly on the host laptop):
+To start without the firewall rule that lets clients reach services on this PC:
 
 ```powershell
 .\Tailscale-WiFi-Bridge.ps1 -SSID "GuestTailnet" -Password "GuestPass123" -AllowAccessToThisPC $false
 ```
+
+This does not isolate the PC. Clients can still reach services that your other Windows Firewall rules allow.
 
 ### 3. Start or Stop Without the Menu
 
@@ -174,7 +179,7 @@ Select an option (1-4):
 | `-Start` | Switch | Off | Starts the bridge without the menu. |
 | `-Stop` | Switch | Off | Stops the bridge and restores the configuration without the menu. |
 
-When the script elevates itself, it encrypts these values with Windows DPAPI (machine scope) and passes them to the elevated process. The Wi-Fi password does not appear in plain text on the command line.
+When the script elevates itself, it encrypts these values with Windows DPAPI (machine scope) and passes them to the elevated process. The Wi-Fi password does not appear in plain text on the command line, but a user on this PC who can read that command line can decrypt it.
 
 ---
 

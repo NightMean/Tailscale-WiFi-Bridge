@@ -919,6 +919,10 @@ Run STOP first.
         throw "The hotspot password must contain only printable ASCII characters."
     }
 
+    if ($Password -eq "12345678") {
+        Write-Warning "The default Wi-Fi password is public. Anyone in range can reach your Tailnet. Set your own with -Password."
+    }
+
     Assert-Prerequisites
     Assert-TailscaleRunning
 
