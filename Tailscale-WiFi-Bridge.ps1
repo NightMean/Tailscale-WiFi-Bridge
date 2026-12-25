@@ -515,6 +515,31 @@ function Assert-TetheringSuccess {
 }
 
 
+function Stop-MobileHotspot {
+    param (
+        [Parameter(Mandatory)]
+        $Manager
+    )
+
+    if ($Manager.TetheringOperationalState.ToString() -ne "On") {
+        return
+    }
+
+    $Result =
+        Wait-WinRTOperation `
+            -AsyncOperation (
+                $Manager.StopTetheringAsync()
+            ) `
+            -ResultType $script:TetheringResultType
+
+    Assert-TetheringSuccess `
+        -Result $Result `
+        -Operation "Stopping Mobile Hotspot"
+
+    Write-Host "Mobile Hotspot stopped." -ForegroundColor Gray
+}
+
+
 # ============================================================================
 # IPv4 helpers
 # ============================================================================
@@ -697,37 +722,95 @@ function Enable-IPv4Forwarding {
 }
 
 
+# Returns a message for each interface that could not be restored.
 function Restore-IPv4Forwarding {
     param (
         [Parameter(Mandatory)]
         $States
     )
 
+    $Interfaces =
+        @(Get-NetIPInterface -AddressFamily IPv4 -ErrorAction Stop)
+
     foreach ($State in @($States)) {
+        # Interface indexes can change after a reboot, so match on the alias.
+        # Compare with -eq because Wi-Fi Direct aliases contain a literal "*",
+        # which -InterfaceAlias would treat as a wildcard.
         $Interface =
-            Get-NetIPInterface `
-                -InterfaceIndex ([int]$State.InterfaceIndex) `
-                -AddressFamily IPv4 `
-                -ErrorAction SilentlyContinue |
+            $Interfaces |
+            Where-Object {
+                $_.InterfaceAlias -eq $State.InterfaceAlias
+            } |
             Select-Object -First 1
 
         if (-not $Interface) {
+            Write-Warning "Interface '$($State.InterfaceAlias)' is no longer present. Its forwarding setting was not restored."
             continue
         }
 
-        if ([string]$State.Forwarding -eq "Enabled") {
+        try {
             Set-NetIPInterface `
-                -InterfaceIndex ([int]$State.InterfaceIndex) `
+                -InterfaceIndex $Interface.InterfaceIndex `
                 -AddressFamily IPv4 `
-                -Forwarding Enabled `
-                -ErrorAction SilentlyContinue
+                -Forwarding ([string]$State.Forwarding) `
+                -ErrorAction Stop
         }
-        else {
-            Set-NetIPInterface `
-                -InterfaceIndex ([int]$State.InterfaceIndex) `
-                -AddressFamily IPv4 `
-                -Forwarding Disabled `
-                -ErrorAction SilentlyContinue
+        catch {
+            "IPv4 forwarding on '$($State.InterfaceAlias)': $($_.Exception.Message)"
+        }
+    }
+}
+
+
+# Removes everything the bridge adds, by name, so that an interrupted start is
+# cleaned up too. Returns a message for each step that failed.
+function Remove-BridgeConfiguration {
+    param (
+        $ForwardingStates
+    )
+
+    foreach ($RuleName in @($FirewallRuleName, $LegacyFirewallRuleName)) {
+        try {
+            $Rule =
+                Get-NetFirewallRule `
+                    -DisplayName $RuleName `
+                    -ErrorAction SilentlyContinue
+
+            if ($Rule) {
+                $Rule | Remove-NetFirewallRule -ErrorAction Stop
+                Write-Host "Removed firewall rule: $RuleName" -ForegroundColor Gray
+            }
+        }
+        catch {
+            "Firewall rule '$RuleName': $($_.Exception.Message)"
+        }
+    }
+
+    foreach ($Name in @($NatName, $LegacyNatName)) {
+        try {
+            if (Get-NetNat -Name $Name -ErrorAction SilentlyContinue) {
+                Remove-NetNat -Name $Name -Confirm:$false -ErrorAction Stop
+                Write-Host "Removed WinNAT: $Name" -ForegroundColor Gray
+            }
+        }
+        catch {
+            "WinNAT '$Name': $($_.Exception.Message)"
+        }
+    }
+
+    if ($ForwardingStates) {
+        try {
+            $RestoreFailures =
+                @(Restore-IPv4Forwarding -States $ForwardingStates)
+
+            if ($RestoreFailures.Count -eq 0) {
+                Write-Host "Restored IPv4 forwarding state." -ForegroundColor Gray
+            }
+
+            $RestoreFailures
+        }
+        catch {
+            "IPv4 forwarding: $($_.Exception.Message)"
         }
     }
 }
@@ -807,18 +890,39 @@ Run STOP first.
 
     Assert-Prerequisites
     Assert-TailscaleRunning
+
+    # Refuse to overwrite unrelated WinNAT configurations. Check before the
+    # Mobile Hotspot settings are changed.
+    $ExistingNats =
+        @(Get-NetNat -ErrorAction Stop)
+
+    if ($ExistingNats.Count -gt 0) {
+        $Descriptions =
+            $ExistingNats |
+            ForEach-Object {
+                "$($_.Name) [$($_.InternalIPInterfaceAddressPrefix)]"
+            }
+
+        throw @"
+An existing WinNAT configuration was found:
+
+$($Descriptions -join "`n")
+
+This script will not automatically remove another application's NAT.
+If the name is $NatName, run STOP to remove it.
+
+Inspect it with:
+
+Get-NetNat
+"@
+    }
+
     Initialize-WinRT
 
     $Manager =
         Get-TetheringManager
 
     $HotspotStarted =
-        $false
-
-    $NatCreated =
-        $false
-
-    $FirewallCreated =
         $false
 
     $ForwardingStates =
@@ -829,23 +933,7 @@ Run STOP first.
         # Stop an existing hotspot before reconfiguring it.
         # --------------------------------------------------------------------
 
-        if (
-            $Manager.TetheringOperationalState.ToString() -eq
-            "On"
-        ) {
-            Write-Host "Stopping existing Mobile Hotspot..." -ForegroundColor Yellow
-
-            $StopResult =
-                Wait-WinRTOperation `
-                    -AsyncOperation (
-                        $Manager.StopTetheringAsync()
-                    ) `
-                    -ResultType $script:TetheringResultType
-
-            Assert-TetheringSuccess `
-                -Result $StopResult `
-                -Operation "Stopping existing Mobile Hotspot"
-        }
+        Stop-MobileHotspot -Manager $Manager
 
 
         # --------------------------------------------------------------------
@@ -913,39 +1001,11 @@ Run STOP first.
 
 
         # --------------------------------------------------------------------
-        # Refuse to overwrite unrelated WinNAT configurations.
-        # --------------------------------------------------------------------
-
-        $ExistingNats =
-            @(Get-NetNat -ErrorAction Stop)
-
-        if ($ExistingNats.Count -gt 0) {
-            $Descriptions =
-                $ExistingNats |
-                ForEach-Object {
-                    "$($_.Name) [$($_.InternalIPInterfaceAddressPrefix)]"
-                }
-
-            throw @"
-An existing WinNAT configuration was found:
-
-$($Descriptions -join "`n")
-
-This script will not automatically remove another application's NAT.
-
-Inspect it with:
-
-Get-NetNat
-"@
-        }
-
-
-        # --------------------------------------------------------------------
         # Save existing forwarding settings.
         # --------------------------------------------------------------------
 
         $ForwardingStates =
-            Get-ForwardingState
+            @(Get-ForwardingState)
 
         $State =
             [ordered]@{
@@ -954,8 +1014,6 @@ Get-NetNat
                 HotspotGateway    = $Hotspot.IPAddress
                 HotspotInterface  = $Hotspot.InterfaceAlias
                 ForwardingStates  = $ForwardingStates
-                NatCreated        = $false
-                FirewallCreated   = $false
             }
 
         Save-State `
@@ -998,15 +1056,6 @@ Get-NetNat
             -ErrorAction Stop |
             Out-Null
 
-        $NatCreated =
-            $true
-
-        $State.NatCreated =
-            $true
-
-        Save-State `
-            -State $State
-
 
         # --------------------------------------------------------------------
         # Allow hotspot clients to access services hosted on host PC itself.
@@ -1032,15 +1081,6 @@ Get-NetNat
                 -Profile Any `
                 -ErrorAction Stop |
                 Out-Null
-
-            $FirewallCreated =
-                $true
-
-            $State.FirewallCreated =
-                $true
-
-            Save-State `
-                -State $State
         }
 
 
@@ -1082,43 +1122,27 @@ Get-NetNat
 
         Write-Warning "Startup failed. Rolling back changes..."
 
-        if ($FirewallCreated) {
-            Remove-NetFirewallRule `
-                -DisplayName $FirewallRuleName `
-                -ErrorAction SilentlyContinue
-        }
-
-        if ($NatCreated) {
-            Remove-NetNat `
-                -Name $NatName `
-                -Confirm:$false `
-                -ErrorAction SilentlyContinue
-        }
-
-        if ($ForwardingStates.Count -gt 0) {
-            Restore-IPv4Forwarding `
-                -States $ForwardingStates
-        }
+        $Failures =
+            @(Remove-BridgeConfiguration -ForwardingStates $ForwardingStates)
 
         if ($HotspotStarted) {
             try {
-                [void](
-                    Wait-WinRTOperation `
-                        -AsyncOperation (
-                            $Manager.StopTetheringAsync()
-                        ) `
-                        -ResultType $script:TetheringResultType
-                )
+                Stop-MobileHotspot -Manager $Manager
             }
             catch {
-                # Preserve original error.
+                Write-Warning "Could not stop Mobile Hotspot: $($_.Exception.Message)"
             }
         }
 
-        Remove-Item `
-            -LiteralPath $StateFile `
-            -Force `
-            -ErrorAction SilentlyContinue
+        if ($Failures.Count -gt 0) {
+            Write-Warning "Rollback is incomplete. Run STOP to try again.`n$($Failures -join "`n")"
+        }
+        else {
+            Remove-Item `
+                -LiteralPath $StateFile `
+                -Force `
+                -ErrorAction SilentlyContinue
+        }
 
         throw $OriginalError
     }
@@ -1136,87 +1160,34 @@ function Stop-TailscaleWiFiBridge {
     $State =
         Get-SavedState
 
-    if ($State) {
-        if ($State.FirewallCreated) {
-            foreach ($RuleName in @($FirewallRuleName, $LegacyFirewallRuleName)) {
-                if (Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue) {
-                    Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
-                    Write-Host "Removed firewall rule: $RuleName" -ForegroundColor Gray
-                }
-            }
-        }
-
-        if ($State.NatCreated) {
-            foreach ($Name in @($NatName, $LegacyNatName)) {
-                if (Get-NetNat -Name $Name -ErrorAction SilentlyContinue) {
-                    Remove-NetNat -Name $Name -Confirm:$false -ErrorAction SilentlyContinue
-                    Write-Host "Removed WinNAT: $Name" -ForegroundColor Gray
-                }
-            }
-        }
-
-        if ($State.ForwardingStates) {
-            Restore-IPv4Forwarding `
-                -States $State.ForwardingStates
-
-            Write-Host "Restored IPv4 forwarding state." -ForegroundColor Gray
-        }
+    if (-not $State) {
+        Write-Warning "No saved router state was found. Removing leftover rules only."
     }
-    else {
-        # Check and cleanup any orphaned rules/NAT if state file was missing
-        foreach ($RuleName in @($FirewallRuleName, $LegacyFirewallRuleName)) {
-            if (Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue) {
-                Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
-                Write-Host "Cleaned up orphaned firewall rule: $RuleName" -ForegroundColor Gray
+
+    $Failures =
+        @(Remove-BridgeConfiguration -ForwardingStates $State.ForwardingStates)
+
+    # Keep the state file after a failure. It holds the only copy of the
+    # original forwarding settings.
+    if ($Failures.Count -eq 0) {
+        foreach ($Path in @($StateFile, $LegacyStateFile)) {
+            if (Test-Path $Path) {
+                Remove-Item -LiteralPath $Path -Force
             }
         }
-        foreach ($Name in @($NatName, $LegacyNatName)) {
-            if (Get-NetNat -Name $Name -ErrorAction SilentlyContinue) {
-                Remove-NetNat -Name $Name -Confirm:$false -ErrorAction SilentlyContinue
-                Write-Host "Cleaned up orphaned WinNAT: $Name" -ForegroundColor Gray
-            }
-        }
-        Write-Warning "No saved router state was found."
     }
 
     try {
         Initialize-WinRT
-
-        $Manager =
-            Get-TetheringManager
-
-        if (
-            $Manager.TetheringOperationalState.ToString() -eq
-            "On"
-        ) {
-            $StopResult =
-                Wait-WinRTOperation `
-                    -AsyncOperation (
-                        $Manager.StopTetheringAsync()
-                    ) `
-                    -ResultType $script:TetheringResultType
-
-            if ($StopResult.Status.ToString() -eq "Success") {
-                Write-Host "Mobile Hotspot stopped." -ForegroundColor Gray
-            }
-            else {
-                Write-Warning "Mobile Hotspot stop returned: $($StopResult.Status)"
-            }
-        }
+        Stop-MobileHotspot -Manager (Get-TetheringManager)
     }
     catch {
-        Write-Warning "Could not stop Mobile Hotspot: $($_.Exception.Message)"
+        $Failures += "Mobile Hotspot: $($_.Exception.Message)"
     }
 
-    Remove-Item `
-        -LiteralPath $StateFile `
-        -Force `
-        -ErrorAction SilentlyContinue
-
-    Remove-Item `
-        -LiteralPath $LegacyStateFile `
-        -Force `
-        -ErrorAction SilentlyContinue
+    if ($Failures.Count -gt 0) {
+        throw "Teardown is incomplete. Run STOP again after you correct the cause.`n$($Failures -join "`n")"
+    }
 
     Write-Host ""
     Write-Host "Teardown complete." -ForegroundColor Green

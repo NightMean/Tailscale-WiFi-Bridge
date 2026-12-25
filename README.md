@@ -141,6 +141,7 @@ Select an option (1-4):
   - Removes the WinNAT configuration.
   - Reverts all network interface forwarding settings to their exact previous states.
   - Stops the Mobile Hotspot tethering service.
+  - Reports each step that fails and keeps the state file, so you can run STOP again.
 * **`3. Show status / NAT sessions`:**
   - Displays Tailscale backend state and assigned Tailscale 100.x IPs.
   - Displays Mobile Hotspot operational status.
