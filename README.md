@@ -87,10 +87,11 @@ Open PowerShell and execute:
 
 By default, the script creates:
 - **SSID:** `WiFi_Hotspot`
-- **Password:** Your choice. When you select START, type a password or press Enter for a random one, such as `bako-timu-refo-dusa`.
+- **Password:** `12345678`
 - **Host Access:** Enabled (clients can access services running on this PC)
 
-Each random password is new, so devices must enter it again after the next start. To keep the same password, set your own. Option 3 in the menu shows the current password while the hotspot is on.
+> [!WARNING]
+> The default password is public. Anyone in Wi-Fi range who knows it can reach your Tailnet and your LAN. Set your own password with `-Password`.
 
 ### 2. Custom Wi-Fi Credentials via CLI
 
@@ -173,7 +174,7 @@ Select an option (1-4):
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `-SSID` | String (1-32 chars) | `WiFi_Hotspot` | The Wi-Fi network name broadcast by the host PC. |
-| `-Password` | String (8-63 chars) | Prompt or random | Wi-Fi password. Without it, the menu asks for one and `-Start` generates and prints a random one. |
+| `-Password` | String (8-63 chars) | `12345678` | WPA2-Personal passphrase for client authentication. |
 | `-AllowAccessToThisPC` | Boolean | `$true` | When `$true`, creates an inbound firewall rule permitting hotspot clients to access services on the host PC. |
 | `-Start` | Switch | Off | Starts the bridge without the menu. |
 | `-Stop` | Switch | Off | Stops the bridge and restores the configuration without the menu. |
