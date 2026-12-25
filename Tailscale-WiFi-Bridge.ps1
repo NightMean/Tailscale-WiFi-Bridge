@@ -223,11 +223,17 @@ function Get-TailscaleExecutable {
 function Get-TailscaleStatus {
     $Exe = Get-TailscaleExecutable
 
+    # Windows PowerShell turns redirected native stderr into terminating errors
+    # under "Stop", and Tailscale prints harmless warnings there.
+    $ErrorActionPreference = "Continue"
+
     $Output =
         & $Exe status --json 2>&1
 
     $ExitCode =
         $LASTEXITCODE
+
+    $ErrorActionPreference = "Stop"
 
     if ($ExitCode -ne 0) {
         throw @"
@@ -237,8 +243,14 @@ $($Output -join "`n")
 "@
     }
 
+    $Json =
+        $Output |
+        Where-Object {
+            $_ -isnot [Management.Automation.ErrorRecord]
+        }
+
     return (
-        ($Output -join "`n") |
+        ($Json -join "`n") |
         ConvertFrom-Json
     )
 }
@@ -1381,7 +1393,7 @@ do {
     }
     catch {
         Write-Host ""
-        Write-Error $_.Exception.Message
+        Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
     }
 
 } while ($Choice -ne "4")
