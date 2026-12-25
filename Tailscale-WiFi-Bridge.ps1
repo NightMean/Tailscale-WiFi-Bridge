@@ -3,8 +3,9 @@ param (
     [ValidateLength(1, 32)]
     [string]$SSID = "WiFi_Hotspot",
 
+    # When omitted, the menu asks for one and -Start generates a random one.
     [ValidateLength(8, 63)]
-    [string]$Password = "12345678",
+    [string]$Password,
 
     [bool]$AllowAccessToThisPC = $true,
 
@@ -37,6 +38,41 @@ function Test-IsAdministrator {
 
     return $Principal.IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+}
+
+# Pronounceable syllables are easy to read aloud and to type on a TV remote.
+# Eight syllables from 75 combinations give about 50 bits of entropy.
+function New-RandomPassword {
+    $Consonants = "bdfghjkmnprstvz"
+    $Vowels = "aeiou"
+    $Combinations = $Consonants.Length * $Vowels.Length
+
+    $Generator =
+        [Security.Cryptography.RandomNumberGenerator]::Create()
+
+    $Byte =
+        New-Object byte[] 1
+
+    try {
+        $Syllables =
+            for ($i = 0; $i -lt 8; $i++) {
+                # Discard values that would make some syllables more likely.
+                do {
+                    $Generator.GetBytes($Byte)
+                } while ($Byte[0] -ge 256 - (256 % $Combinations))
+
+                $Index = $Byte[0] % $Combinations
+
+                "$($Consonants[[math]::Floor($Index / $Vowels.Length)])$($Vowels[$Index % $Vowels.Length])"
+            }
+    }
+    finally {
+        $Generator.Dispose()
+    }
+
+    return (
+        (0, 2, 4, 6 | ForEach-Object { $Syllables[$_] + $Syllables[$_ + 1] }) -join "-"
     )
 }
 
@@ -96,7 +132,12 @@ if ($RelaunchSettings) {
 
     $Action = $Settings.Action
     $SSID = $Settings.SSID
-    $Password = $Settings.Password
+
+    # An empty value would fail the parameter's length validation.
+    if ($Settings.Password) {
+        $Password = $Settings.Password
+    }
+
     $AllowAccessToThisPC = $Settings.AllowAccessToThisPC
 }
 
@@ -132,6 +173,11 @@ if (
 
     if (-not (Test-Path $WindowsPowerShell)) {
         throw "Windows PowerShell 5.1 was not found at: $WindowsPowerShell"
+    }
+
+    # Generate it here because the elevated window closes before it can be read.
+    if ($Action -eq "Start" -and -not $Password) {
+        $Password = New-RandomPassword
     }
 
     $EncryptedSettings =
@@ -178,6 +224,11 @@ if (
 
     if ($Process.ExitCode -ne 0) {
         Write-Host "$Action failed with exit code $($Process.ExitCode). Run the command from an elevated Windows PowerShell prompt to see the error." -ForegroundColor Red
+    }
+    elseif ($Action -eq "Start") {
+        Write-Host "Tailscale WiFi Bridge is running." -ForegroundColor Green
+        Write-Host "SSID            : $SSID"
+        Write-Host "Password        : $Password"
     }
 
     exit $Process.ExitCode
@@ -228,6 +279,36 @@ function Test-PrintableAscii {
     }
 
     return $true
+}
+
+
+function Get-WiFiPassword {
+    if ($Password) {
+        return $Password
+    }
+
+    if ($Action -eq "Menu") {
+        while ($true) {
+            $Entered =
+                Read-Host "Wi-Fi password (press Enter for a random one)"
+
+            if (-not $Entered) {
+                break
+            }
+
+            if (
+                $Entered.Length -ge 8 -and
+                $Entered.Length -le 63 -and
+                (Test-PrintableAscii -Value $Entered)
+            ) {
+                return $Entered
+            }
+
+            Write-Warning "Use 8 to 63 characters: English letters, digits, spaces, and symbols."
+        }
+    }
+
+    return New-RandomPassword
 }
 
 
@@ -915,14 +996,6 @@ Run STOP first.
 "@
     }
 
-    if (-not (Test-PrintableAscii -Value $Password)) {
-        throw "The hotspot password must contain only printable ASCII characters."
-    }
-
-    if ($Password -eq "12345678") {
-        Write-Warning "The default Wi-Fi password is public. Anyone in range can reach your Tailnet. Set your own with -Password."
-    }
-
     Assert-Prerequisites
     Assert-TailscaleRunning
 
@@ -957,6 +1030,9 @@ Get-NetNat
     $Manager =
         Get-TetheringManager
 
+    $WiFiPassword =
+        Get-WiFiPassword
+
     $HotspotStarted =
         $false
 
@@ -984,7 +1060,7 @@ Get-NetNat
             $SSID
 
         $Configuration.Passphrase =
-            $Password
+            $WiFiPassword
 
         $ConfigureOperation =
             $Manager.ConfigureAccessPointAsync(
@@ -1135,7 +1211,7 @@ Get-NetNat
         Write-Host "=============================================" -ForegroundColor Green
         Write-Host ""
         Write-Host "SSID            : $SSID"
-        Write-Host "Password        : $Password"
+        Write-Host "Password        : $WiFiPassword"
         Write-Host "Hotspot gateway : $($Hotspot.IPAddress)"
         Write-Host "Hotspot subnet  : $HotspotCIDR"
 
@@ -1263,6 +1339,14 @@ function Show-TailscaleWiFiBridgeStatus {
             Get-TetheringManager
 
         Write-Host "Mobile Hotspot  : $($Manager.TetheringOperationalState)"
+
+        if ($Manager.TetheringOperationalState.ToString() -eq "On") {
+            $Configuration =
+                $Manager.GetCurrentAccessPointConfiguration()
+
+            Write-Host "SSID            : $($Configuration.Ssid)"
+            Write-Host "Password        : $($Configuration.Passphrase)"
+        }
     }
     catch {
         Write-Host "Mobile Hotspot  : unknown"
@@ -1349,7 +1433,7 @@ Set-Alias -Name Show-TailscaleHotspotStatus -Value Show-TailscaleWiFiBridgeStatu
 # Entry point
 # ============================================================================
 
-if (-not (Test-PrintableAscii -Value $Password)) {
+if ($Password -and -not (Test-PrintableAscii -Value $Password)) {
     throw "The hotspot password must contain only printable ASCII characters."
 }
 

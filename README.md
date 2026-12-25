@@ -87,11 +87,10 @@ Open PowerShell and execute:
 
 By default, the script creates:
 - **SSID:** `WiFi_Hotspot`
-- **Password:** `12345678`
+- **Password:** Your choice. When you select START, type a password or press Enter for a random one, such as `bako-timu-refo-dusa`.
 - **Host Access:** Enabled (clients can access services running on this PC)
 
-> [!WARNING]
-> The default password is public. Anyone in Wi-Fi range who knows it can reach your Tailnet and your LAN. Set your own password with `-Password`.
+Each random password is new, so devices must enter it again after the next start. To keep the same password, set your own. Option 3 in the menu shows the current password while the hotspot is on.
 
 ### 2. Custom Wi-Fi Credentials via CLI
 
@@ -163,7 +162,7 @@ Select an option (1-4):
   - Reports each step that fails and keeps the state file, so you can run STOP again.
 * **`3. Show status / NAT sessions`:**
   - Displays Tailscale backend state and assigned Tailscale 100.x IPs.
-  - Displays Mobile Hotspot operational status.
+  - Displays Mobile Hotspot operational status, and the SSID and password while it is on.
   - Lists active WinNAT sessions with source/destination IP mappings and ports.
   - Lists connected IPv4 interface indices, forwarding flags, and metrics.
 
@@ -174,7 +173,7 @@ Select an option (1-4):
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `-SSID` | String (1-32 chars) | `WiFi_Hotspot` | The Wi-Fi network name broadcast by the host PC. |
-| `-Password` | String (8-63 chars) | `12345678` | WPA2-Personal passphrase for client authentication. |
+| `-Password` | String (8-63 chars) | Prompt or random | Wi-Fi password. Without it, the menu asks for one and `-Start` generates and prints a random one. |
 | `-AllowAccessToThisPC` | Boolean | `$true` | When `$true`, creates an inbound firewall rule permitting hotspot clients to access services on the host PC. |
 | `-Start` | Switch | Off | Starts the bridge without the menu. |
 | `-Stop` | Switch | Off | Stops the bridge and restores the configuration without the menu. |
