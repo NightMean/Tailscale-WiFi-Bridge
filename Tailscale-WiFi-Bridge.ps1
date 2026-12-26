@@ -589,6 +589,50 @@ function Stop-MobileHotspot {
 }
 
 
+function Get-SharingServiceProcessId {
+    return [int](
+        Get-CimInstance `
+            -ClassName Win32_Service `
+            -Filter "Name='SharedAccess'" `
+            -ErrorAction Stop
+    ).ProcessId
+}
+
+
+# Windows Internet Connection Sharing can crash in its DNS relay
+# (ipnathlp.dll) when a hotspot starts. Its count of relay users can become
+# wrong in a process that WSL keeps alive for days, and the relay settings are
+# then missing. A new process starts with a correct count.
+function Restart-SharingService {
+    $OldProcessId =
+        Get-SharingServiceProcessId
+
+    if ($OldProcessId -eq 0) {
+        return
+    }
+
+    Write-Host "Restarting Windows Internet Connection Sharing..." -ForegroundColor Yellow
+
+    # Do not wait for "Stopped". WSL can start the service again immediately.
+    Stop-Service `
+        -Name SharedAccess `
+        -Force `
+        -NoWait `
+        -ErrorAction Stop
+
+    $Deadline =
+        (Get-Date).AddSeconds(20)
+
+    while ((Get-SharingServiceProcessId) -eq $OldProcessId) {
+        if ((Get-Date) -ge $Deadline) {
+            throw "The service did not stop within 20 seconds."
+        }
+
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+
 # ============================================================================
 # IPv4 helpers
 # ============================================================================
@@ -1134,8 +1178,15 @@ Get-NetNat
 
 
         # --------------------------------------------------------------------
-        # Keep DNS working on this PC while forwarding is on.
+        # Prepare Windows networking for the hotspot.
         # --------------------------------------------------------------------
+
+        try {
+            Restart-SharingService
+        }
+        catch {
+            Write-Warning "Could not restart Internet Connection Sharing. It can fail while the hotspot is on. $($_.Exception.Message)"
+        }
 
         if ($DnsRoutes.Count -gt 0) {
             Write-Host "Keeping DNS on the local network..." -ForegroundColor Yellow

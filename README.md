@@ -150,6 +150,7 @@ Select an option (1-4):
 * **`1. START hotspot + NAT routing`:**
   - Verifies prerequisites and active Tailscale connection.
   - Saves current forwarding states to `%ProgramData%\TailscaleWiFiBridge\state.json`.
+  - Restarts Windows Internet Connection Sharing (ICS) if it is running.
   - Adds a temporary route to your DNS server if a Tailscale subnet route covers it.
   - Configures and starts the Windows Mobile Hotspot AP.
   - Detects the newly provisioned hotspot adapter and subnet (e.g. `192.168.137.0/24`).
@@ -226,6 +227,9 @@ tailscale up
 
 ### Websites do not open on the host PC while the hotspot is on
 This occurs when Tailscale accepts a subnet route for the network that the host PC is on. Windows then sends its DNS queries into the Tailscale route and gets no answer. START prevents this with a direct route to the DNS server. If you connect to a different network while the bridge is on, run STOP and START again.
+
+### Internet Connection Sharing crashes
+The Windows sharing service can crash in `ipnathlp.dll` when a hotspot starts. This was seen when the service had run for many hours, for example because WSL uses it. START restarts the service to prevent this. If WSL is running, its network connection can stop for a short time.
 
 ### Hotspot Stops Automatically When Idle
 Windows Mobile Hotspot includes a power-saving timeout that shuts down tethering if no clients connect within a few minutes. Connect at least one client promptly after starting the bridge.
