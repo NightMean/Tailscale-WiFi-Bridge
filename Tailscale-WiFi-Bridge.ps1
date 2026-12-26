@@ -843,11 +843,75 @@ function Restore-IPv4Forwarding {
 }
 
 
+# Returns the DNS servers on a directly connected network that Windows would
+# reach through a different interface.
+#
+# This occurs when Tailscale accepts a subnet route for the network this PC is
+# on. Windows then loses its own DNS queries while forwarding is on.
+function Get-MisroutedDnsServer {
+    $Addresses =
+        @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop)
+
+    foreach ($Client in @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction Stop)) {
+        foreach ($Server in @($Client.ServerAddresses)) {
+            $OnLink =
+                $Addresses |
+                Where-Object {
+                    $_.InterfaceIndex -eq $Client.InterfaceIndex -and
+                    $_.PrefixLength -lt 32 -and
+                    $_.IPAddress -ne $Server -and
+                    (ConvertTo-IPv4NetworkCIDR $_.IPAddress $_.PrefixLength) -eq
+                    (ConvertTo-IPv4NetworkCIDR $Server $_.PrefixLength)
+                }
+
+            if (-not $OnLink) {
+                continue
+            }
+
+            $Route =
+                Find-NetRoute -RemoteIPAddress $Server -ErrorAction Stop |
+                Where-Object { $_.DestinationPrefix } |
+                Select-Object -First 1
+
+            if ($Route.InterfaceIndex -ne $Client.InterfaceIndex) {
+                [PSCustomObject]@{
+                    InterfaceIndex    = [int]$Client.InterfaceIndex
+                    InterfaceAlias    = [string]$Client.InterfaceAlias
+                    DestinationPrefix = "$Server/32"
+                }
+            }
+        }
+    }
+}
+
+
+function Add-DnsRoute {
+    param (
+        [Parameter(Mandatory)]
+        $Routes
+    )
+
+    foreach ($Route in @($Routes)) {
+        # ActiveStore: the route does not survive a restart of Windows.
+        New-NetRoute `
+            -DestinationPrefix $Route.DestinationPrefix `
+            -InterfaceIndex $Route.InterfaceIndex `
+            -NextHop "0.0.0.0" `
+            -RouteMetric 1 `
+            -PolicyStore ActiveStore `
+            -ErrorAction Stop |
+            Out-Null
+    }
+}
+
+
 # Removes everything the bridge adds, by name, so that an interrupted start is
 # cleaned up too. Returns a message for each step that failed.
 function Remove-BridgeConfiguration {
     param (
-        $ForwardingStates
+        $ForwardingStates,
+
+        $DnsRoutes
     )
 
     foreach ($RuleName in @($FirewallRuleName, $LegacyFirewallRuleName)) {
@@ -892,6 +956,23 @@ function Remove-BridgeConfiguration {
         }
         catch {
             "IPv4 forwarding: $($_.Exception.Message)"
+        }
+    }
+
+    # Remove these last. DNS needs them until forwarding is off.
+    foreach ($Route in @($DnsRoutes | Where-Object { $_ })) {
+        try {
+            Get-NetRoute `
+                -DestinationPrefix $Route.DestinationPrefix `
+                -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.InterfaceAlias -eq $Route.InterfaceAlias -and
+                $_.NextHop -eq "0.0.0.0"
+            } |
+            Remove-NetRoute -Confirm:$false -ErrorAction Stop
+        }
+        catch {
+            "DNS route '$($Route.DestinationPrefix)': $($_.Exception.Message)"
         }
     }
 }
@@ -1013,6 +1094,9 @@ Get-NetNat
     $ForwardingStates =
         @()
 
+    $DnsRoutes =
+        @()
+
     try {
         # --------------------------------------------------------------------
         # Stop an existing hotspot before reconfiguring it.
@@ -1032,17 +1116,33 @@ Get-NetNat
         $ForwardingStates =
             @(Get-ForwardingState)
 
+        $DnsRoutes =
+            @(Get-MisroutedDnsServer)
+
         $State =
             [ordered]@{
-                Version           = 3
+                Version           = 4
                 HotspotCIDR       = $null
                 HotspotGateway    = $null
                 HotspotInterface  = $null
                 ForwardingStates  = $ForwardingStates
+                DnsRoutes         = $DnsRoutes
             }
 
         Save-State `
             -State $State
+
+
+        # --------------------------------------------------------------------
+        # Keep DNS working on this PC while forwarding is on.
+        # --------------------------------------------------------------------
+
+        if ($DnsRoutes.Count -gt 0) {
+            Write-Host "Keeping DNS on the local network..." -ForegroundColor Yellow
+
+            Add-DnsRoute `
+                -Routes $DnsRoutes
+        }
 
 
         # --------------------------------------------------------------------
@@ -1229,7 +1329,7 @@ Get-NetNat
         }
 
         $Failures =
-            @(Remove-BridgeConfiguration -ForwardingStates $ForwardingStates)
+            @(Remove-BridgeConfiguration -ForwardingStates $ForwardingStates -DnsRoutes $DnsRoutes)
 
         if ($Failures.Count -gt 0) {
             Write-Warning "Rollback is incomplete. Run STOP to try again.`n$($Failures -join "`n")"
@@ -1273,7 +1373,7 @@ function Stop-TailscaleWiFiBridge {
     }
 
     $Failures =
-        @(Remove-BridgeConfiguration -ForwardingStates $State.ForwardingStates)
+        @(Remove-BridgeConfiguration -ForwardingStates $State.ForwardingStates -DnsRoutes $State.DnsRoutes)
 
     # Keep the state file after a failure. It holds the only copy of the
     # original forwarding settings.

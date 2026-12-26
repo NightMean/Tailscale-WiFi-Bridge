@@ -150,6 +150,7 @@ Select an option (1-4):
 * **`1. START hotspot + NAT routing`:**
   - Verifies prerequisites and active Tailscale connection.
   - Saves current forwarding states to `%ProgramData%\TailscaleWiFiBridge\state.json`.
+  - Adds a temporary route to your DNS server if a Tailscale subnet route covers it.
   - Configures and starts the Windows Mobile Hotspot AP.
   - Detects the newly provisioned hotspot adapter and subnet (e.g. `192.168.137.0/24`).
   - Enables IPv4 interface forwarding and provisions the WinNAT router.
@@ -160,6 +161,7 @@ Select an option (1-4):
   - Removes the dynamic firewall rule.
   - Removes the WinNAT configuration.
   - Reverts all network interface forwarding settings to their exact previous states, and checks that Windows does not change them again.
+  - Removes the temporary DNS route.
   - Reports each step that fails and keeps the state file, so you can run STOP again.
 * **`3. Show status / NAT sessions`:**
   - Displays Tailscale backend state and assigned Tailscale 100.x IPs.
@@ -221,6 +223,9 @@ Ensure Tailscale is running on the host PC:
 tailscale status
 tailscale up
 ```
+
+### Websites do not open on the host PC while the hotspot is on
+This occurs when Tailscale accepts a subnet route for the network that the host PC is on. Windows then sends its DNS queries into the Tailscale route and gets no answer. START prevents this with a direct route to the DNS server. If you connect to a different network while the bridge is on, run STOP and START again.
 
 ### Hotspot Stops Automatically When Idle
 Windows Mobile Hotspot includes a power-saving timeout that shuts down tethering if no clients connect within a few minutes. Connect at least one client promptly after starting the bridge.
