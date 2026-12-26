@@ -729,13 +729,17 @@ function Get-HotspotInterface {
 
 
 function Get-ForwardingState {
+    param (
+        [switch]$ConnectedOnly
+    )
+
     $Interfaces =
         Get-NetIPInterface `
             -AddressFamily IPv4 `
             -ErrorAction Stop |
         Where-Object {
-            $_.ConnectionState -eq "Connected" -and
-            $_.InterfaceAlias -notmatch "Loopback"
+            $_.InterfaceAlias -notmatch "Loopback" -and
+            (-not $ConnectedOnly -or $_.ConnectionState -eq "Connected")
         }
 
     return @(
@@ -773,8 +777,8 @@ function Enable-IPv4Forwarding {
 
 # Returns a message for each interface that could not be restored.
 #
-# Windows can turn forwarding on again shortly after the hotspot stops, so
-# restoring once is not enough. Repeat until a later check finds nothing to fix.
+# Windows also changes forwarding while it starts and stops the hotspot. Repeat
+# until a later check finds nothing to fix.
 function Restore-IPv4Forwarding {
     param (
         [Parameter(Mandatory)]
@@ -1018,6 +1022,30 @@ Get-NetNat
 
 
         # --------------------------------------------------------------------
+        # Save existing forwarding settings.
+        #
+        # Do this before the hotspot starts. Windows turns forwarding on for the
+        # shared adapters at that point, and STOP would then keep it on.
+        # Include disconnected adapters, because the hotspot adapter is one.
+        # --------------------------------------------------------------------
+
+        $ForwardingStates =
+            @(Get-ForwardingState)
+
+        $State =
+            [ordered]@{
+                Version           = 3
+                HotspotCIDR       = $null
+                HotspotGateway    = $null
+                HotspotInterface  = $null
+                ForwardingStates  = $ForwardingStates
+            }
+
+        Save-State `
+            -State $State
+
+
+        # --------------------------------------------------------------------
         # Configure hotspot.
         # --------------------------------------------------------------------
 
@@ -1081,21 +1109,9 @@ Get-NetNat
         Write-Host "  Subnet  : $HotspotCIDR"
 
 
-        # --------------------------------------------------------------------
-        # Save existing forwarding settings.
-        # --------------------------------------------------------------------
-
-        $ForwardingStates =
-            @(Get-ForwardingState)
-
-        $State =
-            [ordered]@{
-                Version           = 3
-                HotspotCIDR       = $HotspotCIDR
-                HotspotGateway    = $Hotspot.IPAddress
-                HotspotInterface  = $Hotspot.InterfaceAlias
-                ForwardingStates  = $ForwardingStates
-            }
+        $State.HotspotCIDR = $HotspotCIDR
+        $State.HotspotGateway = $Hotspot.IPAddress
+        $State.HotspotInterface = $Hotspot.InterfaceAlias
 
         Save-State `
             -State $State
@@ -1108,7 +1124,7 @@ Get-NetNat
         Write-Host "Enabling IPv4 forwarding..." -ForegroundColor Yellow
 
         Enable-IPv4Forwarding `
-            -States $ForwardingStates
+            -States @(Get-ForwardingState -ConnectedOnly)
 
 
         # --------------------------------------------------------------------
@@ -1247,7 +1263,7 @@ function Stop-TailscaleWiFiBridge {
 
     $HotspotFailures = @()
 
-    # Stop the hotspot first. Windows changes forwarding again when it stops.
+    # Stop the hotspot first. Windows changes forwarding when it stops.
     try {
         Initialize-WinRT
         Stop-MobileHotspot -Manager (Get-TetheringManager)

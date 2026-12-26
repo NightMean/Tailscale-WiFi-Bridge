@@ -149,9 +149,9 @@ Select an option (1-4):
 ### Options Overview:
 * **`1. START hotspot + NAT routing`:**
   - Verifies prerequisites and active Tailscale connection.
+  - Saves current forwarding states to `%ProgramData%\TailscaleWiFiBridge\state.json`.
   - Configures and starts the Windows Mobile Hotspot AP.
   - Detects the newly provisioned hotspot adapter and subnet (e.g. `192.168.137.0/24`).
-  - Saves active forwarding states to `%ProgramData%\TailscaleWiFiBridge\state.json`.
   - Enables IPv4 interface forwarding and provisions the WinNAT router.
   - Adds a scoped Windows Firewall rule allowing traffic from hotspot clients to the host PC.
 * **`2. STOP hotspot + restore configuration`:**
