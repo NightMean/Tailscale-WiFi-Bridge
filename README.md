@@ -156,10 +156,10 @@ Select an option (1-4):
   - Adds a scoped Windows Firewall rule allowing traffic from hotspot clients to the host PC.
 * **`2. STOP hotspot + restore configuration`:**
   - Reads `%ProgramData%\TailscaleWiFiBridge\state.json`.
+  - Stops the Mobile Hotspot tethering service.
   - Removes the dynamic firewall rule.
   - Removes the WinNAT configuration.
-  - Reverts all network interface forwarding settings to their exact previous states.
-  - Stops the Mobile Hotspot tethering service.
+  - Reverts all network interface forwarding settings to their exact previous states, and checks that Windows does not change them again.
   - Reports each step that fails and keeps the state file, so you can run STOP again.
 * **`3. Show status / NAT sessions`:**
   - Displays Tailscale backend state and assigned Tailscale 100.x IPs.

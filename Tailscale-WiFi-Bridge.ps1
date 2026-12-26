@@ -557,6 +557,19 @@ function Stop-MobileHotspot {
         $Manager
     )
 
+    # Windows can already be shutting the hotspot down, for example after its
+    # sharing service fails. Wait, because it still changes network settings.
+    $Deadline =
+        (Get-Date).AddSeconds(20)
+
+    while ($Manager.TetheringOperationalState.ToString() -eq "InTransition") {
+        if ((Get-Date) -ge $Deadline) {
+            throw "Mobile Hotspot did not finish changing state within 20 seconds."
+        }
+
+        Start-Sleep -Milliseconds 500
+    }
+
     if ($Manager.TetheringOperationalState.ToString() -ne "On") {
         return
     }
@@ -759,42 +772,70 @@ function Enable-IPv4Forwarding {
 
 
 # Returns a message for each interface that could not be restored.
+#
+# Windows can turn forwarding on again shortly after the hotspot stops, so
+# restoring once is not enough. Repeat until a later check finds nothing to fix.
 function Restore-IPv4Forwarding {
     param (
         [Parameter(Mandatory)]
         $States
     )
 
-    $Interfaces =
-        @(Get-NetIPInterface -AddressFamily IPv4 -ErrorAction Stop)
+    $Failures = @()
 
-    foreach ($State in @($States)) {
-        # Interface indexes can change after a reboot, so match on the alias.
-        # Compare with -eq because Wi-Fi Direct aliases contain a literal "*",
-        # which -InterfaceAlias would treat as a wildcard.
-        $Interface =
-            $Interfaces |
-            Where-Object {
-                $_.InterfaceAlias -eq $State.InterfaceAlias
-            } |
-            Select-Object -First 1
-
-        if (-not $Interface) {
-            Write-Warning "Interface '$($State.InterfaceAlias)' is no longer present. Its forwarding setting was not restored."
-            continue
+    foreach ($Pass in 1..4) {
+        if ($Pass -gt 1) {
+            Start-Sleep -Seconds 2
         }
 
-        try {
-            Set-NetIPInterface `
-                -InterfaceIndex $Interface.InterfaceIndex `
-                -AddressFamily IPv4 `
-                -Forwarding ([string]$State.Forwarding) `
-                -ErrorAction Stop
-        }
-        catch {
-            "IPv4 forwarding on '$($State.InterfaceAlias)': $($_.Exception.Message)"
+        $Interfaces =
+            @(Get-NetIPInterface -AddressFamily IPv4 -ErrorAction Stop)
+
+        $Failures = @(
+            foreach ($State in @($States)) {
+                # Interface indexes can change after a reboot, so match on the
+                # alias. Compare with -eq because Wi-Fi Direct aliases contain a
+                # literal "*", which -InterfaceAlias would treat as a wildcard.
+                $Interface =
+                    $Interfaces |
+                    Where-Object {
+                        $_.InterfaceAlias -eq $State.InterfaceAlias
+                    } |
+                    Select-Object -First 1
+
+                if (-not $Interface) {
+                    if ($Pass -eq 1) {
+                        Write-Warning "Interface '$($State.InterfaceAlias)' is no longer present. Its forwarding setting was not restored."
+                    }
+
+                    continue
+                }
+
+                if ([string]$Interface.Forwarding -eq [string]$State.Forwarding) {
+                    continue
+                }
+
+                try {
+                    Set-NetIPInterface `
+                        -InterfaceIndex $Interface.InterfaceIndex `
+                        -AddressFamily IPv4 `
+                        -Forwarding ([string]$State.Forwarding) `
+                        -ErrorAction Stop
+
+                    "IPv4 forwarding on '$($State.InterfaceAlias)': Windows keeps changing it back."
+                }
+                catch {
+                    "IPv4 forwarding on '$($State.InterfaceAlias)': $($_.Exception.Message)"
+                }
+            }
+        )
+
+        if ($Pass -gt 1 -and $Failures.Count -eq 0) {
+            return
         }
     }
+
+    return $Failures
 }
 
 
@@ -1162,9 +1203,6 @@ Get-NetNat
 
         Write-Warning "Startup failed. Rolling back changes..."
 
-        $Failures =
-            @(Remove-BridgeConfiguration -ForwardingStates $ForwardingStates)
-
         if ($HotspotStarted) {
             try {
                 Stop-MobileHotspot -Manager $Manager
@@ -1173,6 +1211,9 @@ Get-NetNat
                 Write-Warning "Could not stop Mobile Hotspot: $($_.Exception.Message)"
             }
         }
+
+        $Failures =
+            @(Remove-BridgeConfiguration -ForwardingStates $ForwardingStates)
 
         if ($Failures.Count -gt 0) {
             Write-Warning "Rollback is incomplete. Run STOP to try again.`n$($Failures -join "`n")"
@@ -1204,6 +1245,17 @@ function Stop-TailscaleWiFiBridge {
         Write-Warning "No saved router state was found. Removing leftover rules only."
     }
 
+    $HotspotFailures = @()
+
+    # Stop the hotspot first. Windows changes forwarding again when it stops.
+    try {
+        Initialize-WinRT
+        Stop-MobileHotspot -Manager (Get-TetheringManager)
+    }
+    catch {
+        $HotspotFailures += "Mobile Hotspot: $($_.Exception.Message)"
+    }
+
     $Failures =
         @(Remove-BridgeConfiguration -ForwardingStates $State.ForwardingStates)
 
@@ -1217,13 +1269,8 @@ function Stop-TailscaleWiFiBridge {
         }
     }
 
-    try {
-        Initialize-WinRT
-        Stop-MobileHotspot -Manager (Get-TetheringManager)
-    }
-    catch {
-        $Failures += "Mobile Hotspot: $($_.Exception.Message)"
-    }
+    $Failures =
+        $HotspotFailures + $Failures
 
     if ($Failures.Count -gt 0) {
         throw "Teardown is incomplete. Run STOP again after you correct the cause.`n$($Failures -join "`n")"
